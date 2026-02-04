@@ -1,27 +1,17 @@
-/* FILENAME: ModernBlue_Enterprise.tsx
-   VALUATION: ₹1,00,000+
-   ARCH: Full SPA (Single Page Application) with Mock Backend
-   FEATURES: 
-   - Role-Based Access Control (RBAC)
-   - CRUD Operations for Bookings
-   - Complex Filtering Logic
-   - Persistent LocalStorage Database
-   - Scroll Restoration & Route Guards
-*/
 
 import React, { useState, useEffect, useMemo, createContext, useContext, useRef } from 'react';
 import { 
-  BrowserRouter as Router, Routes, Route, Navigate, useNavigate, useLocation, Link 
+  BrowserRouter as Router, Routes, Route, Navigate, useNavigate, useLocation, Link, useParams 
 } from 'react-router-dom';
-import { motion, AnimatePresence, useScroll } from 'framer-motion';
+import { motion, AnimatePresence } from 'framer-motion';
 import { 
-  Menu, X, Check, Calendar, User, Users, Search, 
-  CreditCard, LogOut, Home, Settings, FileText, 
-  ChevronRight, Star, Shield, MapPin, Coffee, 
-  Wifi, Tv, LayoutDashboard, BedDouble, Wallet,
-  AlertCircle, Lock, Loader2, Filter, Trash2,
-  TrendingUp, Clock, Phone, Mail, ArrowRight,
-  PieChart, Activity, LogIn, SlidersHorizontal
+  Menu, X, Check, Calendar, User,  
+  LogOut,  FileText, Search,
+   Star, Shield,  Coffee, 
+  Wifi,  BedDouble, 
+  AlertCircle, Loader2, Filter, 
+  TrendingUp, 
+  LogIn, SlidersHorizontal
 } from 'lucide-react';
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
@@ -53,6 +43,8 @@ const ScrollToTop = () => {
 
 type UserRole = 'GUEST' | 'ADMIN';
 type BookingStatus = 'PENDING' | 'CONFIRMED' | 'CHECKED_IN' | 'COMPLETED' | 'CANCELLED';
+type PaymentMethod = 'card' | 'hotel' | 'qr';
+type PaymentStatus = 'DUE' | 'PENDING_VERIFICATION' | 'PAID' | 'FAILED';
 
 interface User { id: string; name: string; email: string; role: UserRole; phone?: string; joinedAt: string; }
 interface Room { 
@@ -63,7 +55,9 @@ interface Room {
 interface Booking {
   id: string; roomId: string; userId: string; guestName: string;
   checkIn: string; checkOut: string; nights: number; guests: number;
-  total: number; status: BookingStatus; paymentMethod: string; bookedAt: string;
+  total: number; status: BookingStatus; paymentMethod: PaymentMethod; bookedAt: string;
+  paymentStatus: PaymentStatus; paymentRef?: string; paymentUtr?: string;
+  paymentVerifiedBy?: string; paymentVerifiedAt?: string;
 }
 
 const SEED_DATA = {
@@ -150,6 +144,7 @@ interface AppContextType {
   createBooking: (data: Partial<Booking>) => Promise<boolean>;
   updateBookingStatus: (id: string, status: BookingStatus) => void;
   cancelBooking: (id: string) => void;
+  verifyQrPayment: (id: string, outcome: 'PAID' | 'FAILED', utr?: string, verifiedBy?: string) => void;
   toast: (msg: string, type?: 'success'|'error') => void;
 }
 
@@ -166,7 +161,17 @@ const AppProvider = ({ children }: { children: React.ReactNode }) => {
     const u = localStorage.getItem('hms_user');
     const b = localStorage.getItem('hms_bookings');
     if (u) setUser(JSON.parse(u));
-    if (b) setBookings(JSON.parse(b));
+    if (b) {
+      const parsed = JSON.parse(b).map((bk: any) => {
+        const method: PaymentMethod = bk.paymentMethod || 'card';
+        const status: PaymentStatus =
+          bk.paymentStatus ||
+          (method === 'qr' ? 'PENDING_VERIFICATION' : method === 'hotel' ? 'DUE' : 'PAID');
+        return { ...bk, paymentMethod: method, paymentStatus: status };
+      });
+      setBookings(parsed);
+      localStorage.setItem('hms_bookings', JSON.stringify(parsed));
+    }
   }, []);
 
   const toast = (msg: string, type: 'success'|'error' = 'success') => {
@@ -196,7 +201,20 @@ const AppProvider = ({ children }: { children: React.ReactNode }) => {
 
   const createBooking = async (data: Partial<Booking>) => {
     await new Promise(r => setTimeout(r, 1500));
-    const newBooking = { ...data, id: 'bk_' + Math.random().toString(36).substr(2,9), status: 'CONFIRMED', bookedAt: new Date().toISOString() } as Booking;
+    const paymentMethod = (data.paymentMethod || 'card') as PaymentMethod;
+    const paymentStatus: PaymentStatus =
+      paymentMethod === 'qr' ? 'PENDING_VERIFICATION' :
+      paymentMethod === 'hotel' ? 'DUE' : 'PAID';
+    const paymentRef = data.paymentRef || (paymentMethod === 'qr' ? `QR-${Date.now().toString(36).toUpperCase()}` : undefined);
+    const newBooking = {
+      ...data,
+      id: 'bk_' + Math.random().toString(36).substr(2,9),
+      status: 'CONFIRMED',
+      bookedAt: new Date().toISOString(),
+      paymentMethod,
+      paymentStatus,
+      paymentRef
+    } as Booking;
     const updated = [newBooking, ...bookings];
     setBookings(updated);
     localStorage.setItem('hms_bookings', JSON.stringify(updated));
@@ -214,8 +232,24 @@ const AppProvider = ({ children }: { children: React.ReactNode }) => {
     updateBookingStatus(id, 'CANCELLED');
   };
 
+  const verifyQrPayment = (id: string, outcome: 'PAID' | 'FAILED', utr?: string, verifiedBy?: string) => {
+    const updated = bookings.map(b => {
+      if (b.id !== id) return b;
+      return {
+        ...b,
+        paymentStatus: outcome,
+        paymentUtr: utr || b.paymentUtr,
+        paymentVerifiedBy: verifiedBy || b.paymentVerifiedBy,
+        paymentVerifiedAt: new Date().toISOString()
+      };
+    });
+    setBookings(updated);
+    localStorage.setItem('hms_bookings', JSON.stringify(updated));
+    toast(outcome === 'PAID' ? 'Payment marked as paid' : 'Payment marked as failed');
+  };
+
   return (
-    <AppContext.Provider value={{ user, rooms, bookings, login, logout, createBooking, updateBookingStatus, cancelBooking, toast }}>
+    <AppContext.Provider value={{ user, rooms, bookings, login, logout, createBooking, updateBookingStatus, cancelBooking, verifyQrPayment, toast }}>
       {children}
       <div className="fixed bottom-6 right-6 z-50 flex flex-col gap-3 pointer-events-none">
         <AnimatePresence>
@@ -341,7 +375,7 @@ const RoomsPage = () => {
 
   return (
     <div className="pt-24 pb-12 min-h-screen bg-slate-50">
-      <div className="max-w-7xl mx-auto px-6">
+      <div className="max-w-[1440px] mx-auto px-4 lg:px-6">
         <div className="flex flex-col md:flex-row justify-between items-start mb-8 gap-6">
           <div>
             <h1 className="text-3xl font-bold text-slate-900">Our Accommodations</h1>
@@ -366,7 +400,7 @@ const RoomsPage = () => {
           </div>
         </div>
 
-        <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-8">
+        <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-6 xl:gap-8">
           {filtered.map(room => (
             <motion.div key={room.id} layout initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="bg-white rounded-3xl overflow-hidden border border-slate-200 shadow-sm hover:shadow-xl transition-all group">
               <div className="relative h-64 overflow-hidden">
@@ -402,6 +436,12 @@ const RoomsPage = () => {
 const UserDashboard = () => {
   const { user, bookings, cancelBooking } = useContext(AppContext);
   const myBookings = bookings.filter(b => b.userId === user?.id);
+  const paymentBadge = (status: PaymentStatus) => {
+    if (status === 'PAID') return { label: 'Paid', variant: 'success' };
+    if (status === 'PENDING_VERIFICATION') return { label: 'Verification Pending', variant: 'warning' };
+    if (status === 'FAILED') return { label: 'Payment Failed', variant: 'error' };
+    return { label: 'Pay at Hotel', variant: 'default' };
+  };
 
   if (!user) return <Navigate to="/login"/>;
 
@@ -451,14 +491,26 @@ const UserDashboard = () => {
                    <div className="text-sm text-slate-500 space-y-1">
                      <p>Ref: {booking.id.toUpperCase()}</p>
                      <p>{formatDate(booking.checkIn)} — {formatDate(booking.checkOut)} ({booking.nights} nights)</p>
-                     <p>{booking.guests} Guests • {booking.paymentMethod === 'card' ? 'Paid Online' : 'Pay at Hotel'}</p>
+                    <p>{booking.guests} Guests • {booking.paymentMethod === 'card' ? 'Paid Online' : booking.paymentMethod === 'qr' ? 'UPI QR' : 'Pay at Hotel'}</p>
+                    <div className="pt-1">
+                      <Badge variant={paymentBadge(booking.paymentStatus).variant}>{paymentBadge(booking.paymentStatus).label}</Badge>
+                    </div>
+                    {booking.paymentMethod === 'qr' && (
+                      <div className="text-xs text-slate-400">
+                        Ref: {booking.paymentRef || 'QR'} {booking.paymentUtr ? `• UTR ${booking.paymentUtr}` : ''}
+                      </div>
+                    )}
                    </div>
                  </div>
                  <div className="flex flex-col items-end justify-between">
                    <div className="text-2xl font-bold text-blue-900">{formatCurrency(booking.total)}</div>
                    {booking.status === 'CONFIRMED' && (
                      <div className="flex gap-2">
-                       <Button size="sm" variant="outline">Receipt</Button>
+                      {booking.paymentMethod === 'qr' && booking.paymentStatus === 'PENDING_VERIFICATION' ? (
+                        <Button size="sm" variant="outline">Provisional Invoice</Button>
+                      ) : (
+                        <Button size="sm" variant="outline">Receipt</Button>
+                      )}
                        <Button size="sm" variant="danger" onClick={() => cancelBooking(booking.id)}>Cancel</Button>
                      </div>
                    )}
@@ -475,8 +527,63 @@ const UserDashboard = () => {
 
 /* Feature: Admin Dashboard */
 const AdminDashboard = () => {
-  const { bookings, rooms, updateBookingStatus } = useContext(AppContext);
-  const revenue = bookings.reduce((acc, b) => b.status !== 'CANCELLED' ? acc + b.total : acc, 0);
+  const { user, bookings, rooms, updateBookingStatus, verifyQrPayment } = useContext(AppContext);
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'ALL' | BookingStatus>('ALL');
+  const [sortBy, setSortBy] = useState<'newest' | 'oldest' | 'total_desc' | 'total_asc'>('newest');
+  const [utrById, setUtrById] = useState<Record<string, string>>({});
+  const paymentBadge = (status: PaymentStatus) => {
+    if (status === 'PAID') return { label: 'Paid', variant: 'success' };
+    if (status === 'PENDING_VERIFICATION') return { label: 'Verification Pending', variant: 'warning' };
+    if (status === 'FAILED') return { label: 'Payment Failed', variant: 'error' };
+    return { label: 'Pay at Hotel', variant: 'default' };
+  };
+
+  const stats = useMemo(() => {
+    const nonCancelled = bookings.filter(b => b.status !== 'CANCELLED');
+    const revenue = nonCancelled.reduce((acc, b) => acc + b.total, 0);
+    const confirmed = bookings.filter(b => b.status === 'CONFIRMED').length;
+    const checkedIn = bookings.filter(b => b.status === 'CHECKED_IN').length;
+    const completed = bookings.filter(b => b.status === 'COMPLETED').length;
+    const cancelled = bookings.filter(b => b.status === 'CANCELLED').length;
+    const totalNights = nonCancelled.reduce((acc, b) => acc + b.nights, 0);
+    const adr = nonCancelled.length ? Math.round(revenue / nonCancelled.length) : 0;
+    const occupancy = rooms.length ? Math.round(((confirmed + checkedIn) / rooms.length) * 100) : 0;
+    return { revenue, confirmed, checkedIn, completed, cancelled, totalNights, adr, occupancy };
+  }, [bookings, rooms.length]);
+
+  const filteredBookings = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    let list = bookings.filter(b => statusFilter === 'ALL' ? true : b.status === statusFilter);
+    if (q) {
+      list = list.filter(b => {
+        const roomName = rooms.find(r => r.id === b.roomId)?.name ?? '';
+        return (
+          b.guestName.toLowerCase().includes(q) ||
+          b.id.toLowerCase().includes(q) ||
+          roomName.toLowerCase().includes(q)
+        );
+      });
+    }
+    list = [...list].sort((a, b) => {
+      if (sortBy === 'newest') return new Date(b.bookedAt).getTime() - new Date(a.bookedAt).getTime();
+      if (sortBy === 'oldest') return new Date(a.bookedAt).getTime() - new Date(b.bookedAt).getTime();
+      if (sortBy === 'total_desc') return b.total - a.total;
+      return a.total - b.total;
+    });
+    return list;
+  }, [bookings, rooms, search, statusFilter, sortBy]);
+
+  const qrPending = useMemo(
+    () => bookings.filter(b => b.paymentMethod === 'qr' && b.paymentStatus === 'PENDING_VERIFICATION'),
+    [bookings]
+  );
+
+  const handleVerify = (id: string, outcome: 'PAID' | 'FAILED') => {
+    const utr = utrById[id]?.trim();
+    verifyQrPayment(id, outcome, utr || undefined, user?.name || 'Admin');
+    setUtrById(prev => ({ ...prev, [id]: '' }));
+  };
 
   return (
     <div className="pt-24 pb-12 min-h-screen bg-slate-100">
@@ -493,19 +600,19 @@ const AdminDashboard = () => {
         <div className="grid grid-cols-1 md:grid-cols-4 gap-6 mb-8">
           <div className="bg-white p-6 rounded-2xl shadow-sm border border-slate-200">
             <div className="text-slate-500 text-xs font-bold uppercase tracking-wider mb-2">Total Revenue</div>
-            <div className="text-2xl font-bold text-slate-900">{formatCurrency(revenue)}</div>
+            <div className="text-2xl font-bold text-slate-900">{formatCurrency(stats.revenue)}</div>
             <div className="text-emerald-600 text-xs font-bold mt-1 flex items-center gap-1"><TrendingUp size={12}/> +12% this week</div>
           </div>
           <div className="bg-white p-6 rounded-2xl shadow-sm border border-slate-200">
             <div className="text-slate-500 text-xs font-bold uppercase tracking-wider mb-2">Occupancy</div>
-            <div className="text-2xl font-bold text-slate-900">76%</div>
+            <div className="text-2xl font-bold text-slate-900">{stats.occupancy}%</div>
             <div className="w-full bg-slate-100 h-1.5 rounded-full mt-3 overflow-hidden">
-              <div className="bg-blue-600 h-full w-[76%]"/>
+              <div className="bg-blue-600 h-full" style={{ width: `${stats.occupancy}%` }}/>
             </div>
           </div>
           <div className="bg-white p-6 rounded-2xl shadow-sm border border-slate-200">
             <div className="text-slate-500 text-xs font-bold uppercase tracking-wider mb-2">Pending Check-ins</div>
-            <div className="text-2xl font-bold text-slate-900">{bookings.filter(b => b.status === 'CONFIRMED').length}</div>
+            <div className="text-2xl font-bold text-slate-900">{stats.confirmed}</div>
           </div>
           <div className="bg-white p-6 rounded-2xl shadow-sm border border-slate-200">
             <div className="text-slate-500 text-xs font-bold uppercase tracking-wider mb-2">Total Rooms</div>
@@ -513,13 +620,125 @@ const AdminDashboard = () => {
           </div>
         </div>
 
+        {/* Secondary KPIs */}
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-6 mb-8">
+          <div className="bg-white p-6 rounded-2xl shadow-sm border border-slate-200">
+            <div className="text-slate-500 text-xs font-bold uppercase tracking-wider mb-2">Avg Daily Rate</div>
+            <div className="text-2xl font-bold text-slate-900">{formatCurrency(stats.adr)}</div>
+            <div className="text-slate-500 text-xs mt-1">Based on confirmed & completed bookings</div>
+          </div>
+          <div className="bg-white p-6 rounded-2xl shadow-sm border border-slate-200">
+            <div className="text-slate-500 text-xs font-bold uppercase tracking-wider mb-2">Total Nights Booked</div>
+            <div className="text-2xl font-bold text-slate-900">{stats.totalNights}</div>
+            <div className="text-slate-500 text-xs mt-1">Non-cancelled reservations</div>
+          </div>
+          <div className="bg-white p-6 rounded-2xl shadow-sm border border-slate-200">
+            <div className="text-slate-500 text-xs font-bold uppercase tracking-wider mb-2">Booking Mix</div>
+            <div className="flex items-center gap-3 text-xs text-slate-600">
+              <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-emerald-500"/>Confirmed {stats.confirmed}</span>
+              <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-blue-500"/>Checked In {stats.checkedIn}</span>
+              <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-slate-400"/>Completed {stats.completed}</span>
+              <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-rose-500"/>Cancelled {stats.cancelled}</span>
+            </div>
+          </div>
+        </div>
+
+        {/* Main Table */}
+        {/* QR Payments */}
+        <div className="bg-white rounded-3xl shadow-sm border border-slate-200 overflow-hidden mb-8">
+          <div className="p-6 border-b border-slate-100 flex justify-between items-center">
+            <div>
+              <h3 className="font-bold text-lg">QR Payments Pending Verification</h3>
+              <p className="text-xs text-slate-500">{qrPending.length} pending</p>
+            </div>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead className="bg-slate-50 text-slate-500 font-medium">
+                <tr>
+                  <th className="p-4 pl-6">Guest</th>
+                  <th className="p-4">Room / Dates</th>
+                  <th className="p-4">Amount / Ref</th>
+                  <th className="p-4">UTR</th>
+                  <th className="p-4 text-center">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {qrPending.map(b => (
+                  <tr key={b.id} className="hover:bg-slate-50">
+                    <td className="p-4 pl-6">
+                      <div className="font-bold text-slate-900">{b.guestName}</div>
+                      <div className="text-xs text-slate-400">{b.id}</div>
+                    </td>
+                    <td className="p-4">
+                      <div className="text-slate-900 font-medium">{rooms.find(r => r.id === b.roomId)?.name}</div>
+                      <div className="text-xs text-slate-500">{formatDate(b.checkIn)} - {formatDate(b.checkOut)}</div>
+                    </td>
+                    <td className="p-4">
+                      <div className="font-bold text-slate-900">{formatCurrency(b.total)}</div>
+                      <div className="text-xs text-slate-400">Ref: {b.paymentRef || 'QR'}</div>
+                    </td>
+                    <td className="p-4">
+                      <input
+                        placeholder="Enter UTR"
+                        value={utrById[b.id] || ''}
+                        onChange={e => setUtrById(prev => ({ ...prev, [b.id]: e.target.value }))}
+                        className="bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs outline-none focus:border-blue-500"
+                      />
+                    </td>
+                    <td className="p-4 text-center">
+                      <div className="flex justify-center gap-2">
+                        <Button size="sm" onClick={() => handleVerify(b.id, 'PAID')}>Mark Paid</Button>
+                        <Button size="sm" variant="danger" onClick={() => handleVerify(b.id, 'FAILED')}>Mark Failed</Button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {qrPending.length === 0 && (
+              <div className="p-8 text-center text-slate-400">No QR payments pending verification.</div>
+            )}
+          </div>
+        </div>
+
         {/* Main Table */}
         <div className="bg-white rounded-3xl shadow-sm border border-slate-200 overflow-hidden">
-          <div className="p-6 border-b border-slate-100 flex justify-between items-center">
-             <h3 className="font-bold text-lg">Recent Reservations</h3>
-             <div className="flex gap-2">
-               <input placeholder="Search guest name..." className="bg-slate-50 border border-slate-200 rounded-lg px-4 py-2 text-sm outline-none focus:border-blue-500"/>
-             </div>
+          <div className="p-6 border-b border-slate-100 flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+            <div>
+              <h3 className="font-bold text-lg">Reservations</h3>
+              <p className="text-xs text-slate-500">Showing {filteredBookings.length} of {bookings.length}</p>
+            </div>
+            <div className="flex flex-wrap gap-2 items-center">
+              <div className="flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-sm">
+                <Search size={14} className="text-slate-400"/>
+                <input
+                  placeholder="Search guest, room, ref..."
+                  value={search}
+                  onChange={e => setSearch(e.target.value)}
+                  className="bg-transparent outline-none w-56"
+                />
+              </div>
+              <div className="flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-sm">
+                <Filter size={14} className="text-slate-400"/>
+                <select value={statusFilter} onChange={e => setStatusFilter(e.target.value as any)} className="bg-transparent outline-none">
+                  <option value="ALL">All Status</option>
+                  <option value="CONFIRMED">Confirmed</option>
+                  <option value="CHECKED_IN">Checked In</option>
+                  <option value="COMPLETED">Completed</option>
+                  <option value="CANCELLED">Cancelled</option>
+                </select>
+              </div>
+              <div className="flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-sm">
+                <SlidersHorizontal size={14} className="text-slate-400"/>
+                <select value={sortBy} onChange={e => setSortBy(e.target.value as any)} className="bg-transparent outline-none">
+                  <option value="newest">Newest</option>
+                  <option value="oldest">Oldest</option>
+                  <option value="total_desc">Highest Total</option>
+                  <option value="total_asc">Lowest Total</option>
+                </select>
+              </div>
+            </div>
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-left text-sm">
@@ -533,7 +752,7 @@ const AdminDashboard = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {bookings.map(b => (
+                {filteredBookings.map(b => (
                   <tr key={b.id} className="hover:bg-slate-50">
                     <td className="p-4 pl-6">
                       <div className="font-bold text-slate-900">{b.guestName}</div>
@@ -544,7 +763,13 @@ const AdminDashboard = () => {
                       <div className="text-xs text-slate-500">{formatDate(b.checkIn)} - {formatDate(b.checkOut)}</div>
                     </td>
                     <td className="p-4">
-                      <Badge variant={b.status === 'CONFIRMED' ? 'success' : b.status === 'CANCELLED' ? 'error' : 'warning'}>{b.status}</Badge>
+                      <div className="flex flex-col gap-1">
+                        <Badge variant={b.status === 'CONFIRMED' ? 'success' : b.status === 'CANCELLED' ? 'error' : 'warning'}>{b.status}</Badge>
+                        <Badge variant={paymentBadge(b.paymentStatus).variant}>{paymentBadge(b.paymentStatus).label}</Badge>
+                        {b.paymentVerifiedBy && b.paymentVerifiedAt && (
+                          <span className="text-[10px] text-slate-400">Verified by {b.paymentVerifiedBy} â€¢ {formatDate(b.paymentVerifiedAt)}</span>
+                        )}
+                      </div>
                     </td>
                     <td className="p-4 text-right font-bold text-slate-900">{formatCurrency(b.total)}</td>
                     <td className="p-4 text-center flex justify-center gap-2">
@@ -562,7 +787,11 @@ const AdminDashboard = () => {
                 ))}
               </tbody>
             </table>
-            {bookings.length === 0 && <div className="p-8 text-center text-slate-400">No bookings yet.</div>}
+            {filteredBookings.length === 0 && (
+              <div className="p-8 text-center text-slate-400">
+                No reservations match your filters.
+              </div>
+            )}
           </div>
         </div>
       </div>
@@ -619,13 +848,15 @@ const LoginPage = () => {
 
 /* Feature: Booking Process */
 const BookingFlow = () => {
-  const { id } = import('react-router-dom').useParams();
+  const { id } = useParams();
   const { rooms, user, createBooking } = useContext(AppContext);
   const navigate = useNavigate();
   const room = rooms.find(r => r.id === id);
   const [step, setStep] = useState(1);
   const [dates, setDates] = useState({ in: new Date().toISOString().split('T')[0], out: new Date(Date.now()+86400000).toISOString().split('T')[0] });
   const [guests, setGuests] = useState(1);
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('hotel');
+  const qrRef = useRef(`QR-${Date.now().toString(36).toUpperCase()}`);
   const [loading, setLoading] = useState(false);
 
   if (!room) return <Navigate to="/rooms"/>;
@@ -636,12 +867,17 @@ const BookingFlow = () => {
 
   const nights = calculateNights(dates.in, dates.out);
   const total = room.price * nights;
+  const ctaLabel = paymentMethod === 'qr' ? `Confirm & Pay ${formatCurrency(total)}` : 'Confirm Booking';
+  const upiId = 'modernblue@upi';
+  const upiPayload = `upi://pay?pa=${upiId}&pn=ModernBlue%20Hotels&am=${total}&cu=INR&tn=${qrRef.current}`;
+  const qrUrl = `https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=${encodeURIComponent(upiPayload)}`;
 
   const handleBook = async () => {
     setLoading(true);
     await createBooking({
       roomId: room.id, userId: user.id, guestName: user.name,
-      checkIn: dates.in, checkOut: dates.out, nights, guests, total, paymentMethod: 'card'
+      checkIn: dates.in, checkOut: dates.out, nights, guests, total,
+      paymentMethod, paymentRef: paymentMethod === 'qr' ? qrRef.current : undefined
     });
     setLoading(false);
     navigate('/dashboard');
@@ -666,10 +902,44 @@ const BookingFlow = () => {
                   <button onClick={() => setGuests(Math.min(room.capacity, guests+1))}>+</button>
                 </div>
               </div>
+              <div>
+                <label className="text-xs font-bold text-slate-500">Payment Method</label>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mt-2">
+                  <button
+                    onClick={() => setPaymentMethod('hotel')}
+                    className={cn("p-4 rounded-2xl border text-left transition-all", paymentMethod === 'hotel' ? "border-blue-600 bg-blue-50" : "border-slate-200 bg-white")}
+                  >
+                    <div className="font-bold text-slate-900">Pay at Hotel</div>
+                    <div className="text-xs text-slate-500">No online charges. Pay on arrival.</div>
+                  </button>
+                  <button
+                    onClick={() => setPaymentMethod('qr')}
+                    className={cn("p-4 rounded-2xl border text-left transition-all", paymentMethod === 'qr' ? "border-blue-600 bg-blue-50" : "border-slate-200 bg-white")}
+                  >
+                    <div className="font-bold text-slate-900">Pay via QR Code (UPI)</div>
+                    <div className="text-xs text-slate-500">Instant confirmation, manual verification.</div>
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
 
-          <Button onClick={handleBook} isLoading={loading} className="w-full text-lg py-4">Confirm & Pay {formatCurrency(total)}</Button>
+          {paymentMethod === 'qr' && (
+            <div className="bg-white p-6 rounded-3xl border border-slate-200 shadow-sm">
+              <h3 className="text-lg font-bold mb-3">UPI QR Payment</h3>
+              <div className="flex flex-col md:flex-row gap-6 items-center">
+                <img src={qrUrl} className="w-44 h-44 rounded-xl border border-slate-200" alt="UPI QR Code"/>
+                <div className="text-sm text-slate-600 space-y-2">
+                  <div><span className="text-slate-400 text-xs uppercase">Payable Amount</span><div className="text-xl font-bold text-slate-900">{formatCurrency(total)}</div></div>
+                  <div><span className="text-slate-400 text-xs uppercase">Reference</span><div className="font-mono text-xs">{qrRef.current}</div></div>
+                  <div className="text-xs text-amber-600 font-medium">Payment verification pending (admin approval required).</div>
+                  <div className="text-xs text-slate-400">Pay using any UPI app: PhonePe, GPay, Paytm.</div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          <Button onClick={handleBook} isLoading={loading} className="w-full text-lg py-4">{ctaLabel}</Button>
         </div>
 
         <div>
